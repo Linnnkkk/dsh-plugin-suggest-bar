@@ -1176,3 +1176,150 @@ test('流式中途失败：先出的建议被撤掉，不留残卡', async () =>
 	assert.equal(await h.readSuggestion(session.id), null);
 });
 
+
+// ---------- 2026-11-27：会话上下文注入 / 真实曝光 / 省字量 / 历史召回 ----------
+
+/** 模型实际收到的输入（整条 messages 序列化后找子串，不依赖内部结构）。 */
+const inputTextOf = (call) => JSON.stringify(call.messages ?? []);
+const todoWrite = (todos) => ({ type: 'todo/write', data: { todos } });
+const goalChange = (goal) => ({ type: 'goal/change', data: { goal } });
+
+test('会话有任务清单时，清单内容进入模型输入', async () => {
+	resetFeedback();
+	const h = await freshHarness();
+	const session = nextSession(ROUTE_A);
+	h.emit(session, todoWrite([
+		{ content: '备份干净包到临时目录', status: 'completed' },
+		{ content: '把版本门推到新版本', status: 'in_progress' },
+		{ content: '跑一遍预演验证', status: 'pending' },
+	]));
+	playTurn(h, session);
+	await waitForSuggestion(h, session.id);
+
+	const input = inputTextOf(h.streamCalls[0]);
+	assert.ok(input.includes('把版本门推到新版本'), '进行中的条目应当进输入');
+	assert.ok(input.includes('跑一遍预演验证'), '待办条目应当进输入');
+	assert.ok(!input.includes('备份干净包到临时目录'), '已完成条目不再进输入');
+	assert.ok(input.includes('已完成 1 项'), '完成数作为背景提示');
+});
+
+test('会话目标在进行中时进入输入；完成后不再进入', async () => {
+	resetFeedback();
+	const h = await freshHarness();
+	const active = nextSession(ROUTE_A);
+	h.emit(active, goalChange({ objective: '把五件事全部验证通过', phase: 'active' }));
+	playTurn(h, active);
+	await waitForSuggestion(h, active.id);
+	assert.ok(inputTextOf(h.streamCalls[0]).includes('把五件事全部验证通过'));
+
+	const done = nextSession(ROUTE_A);
+	h.emit(done, goalChange({ objective: '已经做完的那件事', phase: 'complete' }));
+	playTurn(h, done);
+	await waitForSuggestion(h, done.id);
+	assert.ok(!inputTextOf(h.streamCalls[1]).includes('已经做完的那件事'), '已完成的目标不该再当"当前目标"');
+});
+
+test('没有清单也没有目标时，输入里不出现上下文段（零额外成本）', async () => {
+	resetFeedback();
+	const h = await freshHarness();
+	const session = nextSession(ROUTE_A);
+	playTurn(h, session);
+	await waitForSuggestion(h, session.id);
+	const input = inputTextOf(h.streamCalls[0]);
+	assert.ok(!input.includes('本会话任务清单'));
+	assert.ok(!input.includes('会话目标'));
+});
+
+test('关掉 includeSessionContext 后清单不再进入输入', async () => {
+	resetFeedback();
+	const h = await freshHarness();
+	await h.writeConfig({ includeSessionContext: false });
+	const session = nextSession(ROUTE_A);
+	h.emit(session, todoWrite([{ content: '这条不该出现', status: 'pending' }]));
+	playTurn(h, session);
+	await waitForSuggestion(h, session.id);
+	assert.ok(!inputTextOf(h.streamCalls[0]).includes('这条不该出现'));
+});
+
+test('impression 事件：记为真实曝光，并与轮询取到的 shown 区分开', async () => {
+	resetFeedback();
+	const h = await freshHarness();
+	const session = nextSession(ROUTE_A);
+	playTurn(h, session);
+	await waitForSuggestion(h, session.id);
+
+	// 只轮询、没上报曝光 → impressed 应为 false
+	h.emit(session, turnStart());
+	h.emit(session, userMsg('别的话'));
+	assert.equal(lastFeedback().impressed, false, '只是轮询取到不算看见');
+
+	resetFeedback();
+	const s2 = nextSession(ROUTE_A);
+	playTurn(h, s2);
+	await waitForSuggestion(h, s2.id);
+	const ack = await h.post('/api/suggest-bar/event', { sessionId: s2.id, turn: 1, action: 'impression' });
+	assert.equal(ack.ok, true);
+	h.emit(s2, turnStart());
+	h.emit(s2, userMsg('别的话'));
+	assert.equal(lastFeedback().impressed, true);
+
+	const stats = await statsOf(h);
+	assert.equal(stats.impressedTotal, 1);
+	assert.equal(typeof stats.impressedCloseRate, 'number');
+});
+
+test('点采用时记录省下的字数，并进统计', async () => {
+	resetFeedback();
+	const h = await freshHarness({ reply: '先跑测试\n再提交' });
+	const session = nextSession(ROUTE_A);
+	playTurn(h, session);
+	await waitForFinal(h, session.id);
+	await h.post('/api/suggest-bar/event', { sessionId: session.id, turn: 1, action: 'adopt', index: 0 });
+	h.emit(session, turnStart());
+	h.emit(session, userMsg('先跑测试'));
+	assert.equal(lastFeedback().adoptedChars, '先跑测试'.length);
+	const stats = await statsOf(h);
+	assert.equal(stats.charsSaved, '先跑测试'.length);
+});
+
+test('历史召回默认关闭：不加额外候选', async () => {
+	resetFeedback();
+	const h = await freshHarness({ reply: '甲\n乙\n丙' });
+	const session = nextSession(ROUTE_A);
+	playTurn(h, session, { user: '改一下这个界面' });
+	const s = await waitForFinal(h, session.id);
+	assert.equal(s.texts.length, 3);
+	assert.deepEqual(s.texts, ['甲', '乙', '丙']);
+});
+
+test('历史召回开启：情形相像时用历史里那句替换最后一条', async () => {
+	resetFeedback();
+	const h = await freshHarness({ reply: '甲\n乙\n丙' });
+	await h.writeConfig({ historyRecall: true });
+	// 预置一条带指纹的历史记录：上一句用户消息与本回合相同
+	writeFileSync(join(DATA_DIR, 'feedback.jsonl'), `${JSON.stringify({
+		at: new Date().toISOString(), turn: 1, match: 'miss', index: -1,
+		actualLen: 20, actualHead: '先把清单里那条跑一遍', texts: ['旧的'],
+		adopted: [], sent: [], fingerprint: { userHead: '改一下这个界面', step: null },
+	})}\n`, 'utf8');
+	const session = nextSession(ROUTE_A);
+	playTurn(h, session, { user: '改一下这个界面' });
+	const s = await waitForFinal(h, session.id);
+	assert.equal(s.texts.length, 3, '条数上限不变');
+	assert.equal(s.texts[2], '先把清单里那条跑一遍', '最后一条换成历史里那句');
+});
+
+test('历史召回：没有够像的历史就不加', async () => {
+	resetFeedback();
+	const h = await freshHarness({ reply: '甲\n乙\n丙' });
+	await h.writeConfig({ historyRecall: true });
+	writeFileSync(join(DATA_DIR, 'feedback.jsonl'), `${JSON.stringify({
+		at: new Date().toISOString(), turn: 1, match: 'miss', index: -1,
+		actualLen: 20, actualHead: '完全不相干的一句话在这', texts: ['旧的'],
+		adopted: [], sent: [], fingerprint: { userHead: '部署到生产环境那边', step: null },
+	})}\n`, 'utf8');
+	const session = nextSession(ROUTE_A);
+	playTurn(h, session, { user: '改一下这个界面' });
+	const s = await waitForFinal(h, session.id);
+	assert.deepEqual(s.texts, ['甲', '乙', '丙']);
+});

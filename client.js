@@ -286,6 +286,22 @@ window.__ModuleLoader__.load({
 			react.useEffect(() => {
 				if (draft.trim() === "") { setAdopted([]); setAdoptedDraft(""); }
 			}, [draft]);
+			// 真实曝光：卡片渲染出来、并且连续可见 ≥1s 才上报一次。
+			// 只靠轮询取到不算——那只能说明前端拿到了数据，不能说明用户看见过。
+			const impressedRef = react.useRef("");
+			react.useEffect(() => {
+				if (suggestion === null || sessionId === undefined || texts.length === 0) return undefined;
+				const key = `${sessionId}:${suggestion.turn}`;
+				if (impressedRef.current === key) return undefined;
+				const visible = () => typeof document === "undefined" || document.visibilityState === "visible";
+				if (!visible()) return undefined;
+				const timer = setTimeout(() => {
+					if (!visible()) return;
+					impressedRef.current = key;
+					reportEvent(sessionId, suggestion.turn, "impression");
+				}, 1000);
+				return () => clearTimeout(timer);
+			}, [stamp, sessionId]);
 			useStyle();
 			if (suggestion === null || sessionId === undefined || texts.length === 0) return null;
 			const open = texts.map((_, i) => i).filter((i) => !adopted.includes(i));
@@ -362,7 +378,7 @@ window.__ModuleLoader__.load({
 			return { stats, refresh };
 		}
 
-		/** 命中率的可读文案：采用率 / 完全一致 / 改了字也算用上 / 第几条命中。 */
+		/** 命中率的可读文案：采用率 / 省下的字数 / 真实曝光 / 完全一致 / 第几条命中。 */
 		function statsText(s) {
 			if (s === null) return "读取中…";
 			if (!s || !s.total) return "还没有可评估的回合（用几轮后再看）";
@@ -370,7 +386,14 @@ window.__ModuleLoader__.load({
 			const adopt = typeof s.adoptSample === "number" && s.adoptSample > 0
 				? `采用率 ${s.adoptRate}%（${s.adoptTurns}/${s.adoptSample} 回合被采用${s.sentTurns ? `，其中直接发送 ${s.sentTurns}` : ""}）`
 				: "采用率暂无（新口径从本次更新后开始记）";
-			return `${adopt}；最近 ${s.total} 回合逐字：完全命中 ${s.exact}（${s.exactRate}%），改了字也算用上 ${s.usefulRate}%${typeof s.closeRate === "number" ? `，意思接近也算 ${s.closeRate}%` : ""}${s.shownTotal ? `（发话前已显示的 ${s.shownTotal} 回合命中 ${s.shownCloseRate}%）` : ""}；第 1/2/3 条命中 ${by}`;
+			const saved = typeof s.charsSaved === "number" && s.charsSaved > 0
+				? `，共省下 ${s.charsSaved} 字（平均每次 ${s.charsSavedAvg} 字）`
+				: "";
+			// 真实曝光口径：只算卡片真的渲染并可见过的回合（老记录没有这个字段，不进分母）
+			const seen = typeof s.impressedTotal === "number" && s.impressedTotal > 0
+				? `；确认看见过 ${s.impressedTotal} 回合，其中命中 ${s.impressedCloseRate}%`
+				: "";
+			return `${adopt}${saved}；最近 ${s.total} 回合逐字：完全命中 ${s.exact}（${s.exactRate}%），改了字也算用上 ${s.usefulRate}%${typeof s.closeRate === "number" ? `，意思接近也算 ${s.closeRate}%` : ""}${seen}；第 1/2/3 条命中 ${by}`;
 		}
 
 		function Field({ label, hint, children }) {
@@ -677,6 +700,16 @@ window.__ModuleLoader__.load({
 					el("span", { className: "dsh-sb-hint" }, statsText(stats)),
 					el("button", { className: "dsh-sb-test", type: "button", onClick: () => refresh() }, "刷新"),
 				),
+				el(CheckField, {
+					label: "带上任务清单/目标",
+					hint: "把本会话自带的任务清单与目标一并喂给模型；会话没有清单/目标时不产生任何额外输入",
+					field: "includeSessionContext", cfg, update,
+				}),
+				el(CheckField, {
+					label: "历史召回（实验）",
+					hint: "从本机历史记录里找「类似情形下用户当时真说的话」，占最后一条候选位；不调模型、不花 token",
+					field: "historyRecall", cfg, update,
+				}),
 				el(CheckField, { label: "调试日志", hint: "全链路写 ~/dsh.log", field: "debug", cfg, update }),
 				el("div", { className: "dsh-sb-row" },
 					el("span", { className: "dsh-sb-saved", "data-on": savedOn ? "" : undefined }, "✓ 已保存")),

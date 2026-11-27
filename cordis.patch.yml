@@ -21,3 +21,8 @@
         # 一次最多给几条候选（上限，不是配额；凑不出不同方向就少给）
         maxSuggestions: 3
         maxInputBytes: 10240
+        # 把本会话自带的任务清单/目标一并喂给模型（来源是 DSH 的 todo/write 与 goal/change 事件）；
+        # 会话没有清单/目标时不产生任何额外输入
+        includeSessionContext: true
+        # 实验：从本机历史记录里召回「类似情形下用户当时真说的话」，占最后一条候选位；不调模型
+        historyRecall: false
