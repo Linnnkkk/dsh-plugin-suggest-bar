@@ -1191,10 +1191,13 @@ function apply(ctx, config) {
 			}
 			const pe = pendingEval.get(sessionId);
 			if (pe === undefined || (Number.isInteger(turn) && pe.turn !== turn)) return Response.json({ ok: false });
+			// 注意：这里必须读运行时的 config.json，不能用 apply() 收到的种子配置——
+			// 种子里 debug 默认 false，会让采用/发送/曝光这三类事件从来不落日志（排障时等于瞎）。
+			const dbgOn = loadConfig(config).debug;
 			// 真实曝光：前端确认卡片真的渲染并可见过。只记事件，不参与命中判定。
 			if (action === 'impression') {
 				pe.impressed = true;
-				if (config.debug) dbg(`event: impression turn=${pe.turn}`);
+				if (dbgOn) dbg(`event: impression turn=${pe.turn}`);
 				return Response.json({ ok: true });
 			}
 			const i = Number.isInteger(index) && index >= 0 ? index : undefined;
@@ -1202,7 +1205,7 @@ function apply(ctx, config) {
 				const list = action === 'adopt' ? pe.adopted : pe.sent;
 				if (Array.isArray(list) && !list.includes(i)) list.push(i);
 			}
-			if (config.debug) dbg(`event: ${action} #${String(i)} turn=${pe.turn}`);
+			if (dbgOn) dbg(`event: ${action} #${String(i)} turn=${pe.turn}`);
 			return Response.json({ ok: true });
 		},
 	}));
