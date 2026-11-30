@@ -32,7 +32,7 @@ const STATS_ROUTE_PATH = '/api/suggest-bar/stats';
 const EVENT_ROUTE_PATH = '/api/suggest-bar/event';
 const PURPOSE = 'suggest-bar';
 /** 提示词版本：写进命中率记录，改提示词时手动改这里，统计才能按版本对比。 */
-const PROMPT_VERSION = 'v2.3-2026-11-27';
+const PROMPT_VERSION = 'v2.4-2026-11-30';
 // 数据目录默认就是插件目录本身。测试用 SUGGEST_BAR_DATA_DIR 指向临时目录，
 // 否则会读到真实的 config.json / suggestions.json，甚至把它们写坏。
 const DATA_DIR = process.env.SUGGEST_BAR_DATA_DIR ?? fileURLToPath(new URL('.', import.meta.url));
@@ -242,7 +242,7 @@ function msSince(start, end) {
  * 匹配只看情形指纹（上一句用户消息的开头 + 当时最后一步的工具名），不看内容正文；
  * 老记录没有 fingerprint 字段，自然不参与。相似度不够就不给候选，宁可少一条。
  */
-function recallCandidate(texts, fp, maxChars) {
+function recallCandidate(texts, fp) {
 	const probe = `${fp?.userHead ?? ''} ${fp?.step ?? ''}`.trim();
 	if (probe === '') return undefined;
 	let records;
@@ -251,7 +251,8 @@ function recallCandidate(texts, fp, maxChars) {
 			.split('\n').filter((l) => l !== '')
 			.slice(-FEEDBACK_MAX_LINES)
 			.map((l) => { try { return JSON.parse(l); } catch { return null; } })
-			.filter((r) => r !== null && typeof r.actualHead === 'string' && r.fingerprint !== undefined);
+			.filter((r) => r !== null && typeof r.actualHead === 'string'
+				&& r.actualLen === r.actualHead.length && r.fingerprint !== undefined);
 	} catch { return undefined; }
 	let best;
 	let bestScore = RECALL_MIN_SCORE;
@@ -262,7 +263,7 @@ function recallCandidate(texts, fp, maxChars) {
 		if (score >= bestScore) { bestScore = score; best = r; }
 	}
 	if (best === undefined) return undefined;
-	const text = String(best.actualHead ?? '').trim().slice(0, maxChars).trim();
+	const text = best.actualHead.trim();
 	if (text.length < 6) return undefined; // 太短的历史话（“好”“嗯”）当候选没有信息量
 	if (texts.some((t) => String(t).trim() === text)) return undefined; // 和模型给的重复就不加
 	return text;
@@ -518,8 +519,7 @@ function systemPrompt(count, maxChars, hasContext = false) {
 		'只说用户真会发的：指令、纠正、表态、要求下一步、追问、解释/诊断；状态汇报、观察、猜测不写。',
 		'口吻照抄他最近几条：口语、直接、短，十个字能说完不用二十个。',
 		'助手让他选 → 写那个选项；助手做完 → 下一步做什么；助手卡住/有遗留 → 让它接着处理那件事。不替助手说话，不用「另外」「顺便」串多句。',
-		// 用户是用眼睛扫一眼再决定点不点，长句没人看；实测短候选命中率是长候选的 4 倍
-		`每行必须是不超过 ${maxChars} 个字的短祈使句（硬上限，超了会被直接截断、句子就断了）：能四个字说清就四个字。主语（我/你）能省就省，不要解释为什么、不要补后半句。`,
+		`每条尽量在 ${maxChars} 个字以内。把意思说完整，需要时可以写长一点；主语（我/你）能省就省。`,
 	];
 	// 有清单/目标时给出取舍依据：清单是用户自己的推进顺序，比"这类任务通常下一步"可靠
 	if (hasContext) {
@@ -666,7 +666,7 @@ function frame(t, maxBytes, stripPrefixes = [], step, contextText = null) {
 
 /** 清洗为“一句用户口吻的话”；非空即可（“好”“嗯”这类一字真言是合法预测）。 */
 /** 按行解析模型输出：一行一条，最多 3 条；NONE / 助手腔 / markdown 行一律丢弃。 */
-function cleanSuggestions(raw, maxChars, maxCount) {
+function cleanSuggestions(raw, maxCount) {
 	const out = [];
 	const lines = String(raw ?? '').replace(/```[\s\S]*?```/g, '\n').split(/\r?\n/);
 	for (const line of lines) {
@@ -686,7 +686,6 @@ function cleanSuggestions(raw, maxChars, maxCount) {
 		// 助手腔：预测的应是用户说的话
 		if (/^(作为|我是|作为一个|I am|As an? |Based on)/i.test(t)) continue;
 		if (/^(用户|我方|下一句|建议|让我|我来|下面|以下|根据上述|总结)[:：]?/.test(t) && t.length > 12) continue;
-		if (t.length > maxChars) t = t.slice(0, maxChars);
 		out.push(t);
 		if (out.length >= maxCount) break;
 	}
@@ -804,7 +803,7 @@ async function generate(ctx, seedConfig, session, turn) {
 				const cut = streamed.lastIndexOf('\n');
 				if (cut < 0) continue;
 				if ((streamed.match(/```/g) ?? []).length % 2 === 1) continue; // 代码围栏还没闭合：等它闭合再解析
-				const partial = cleanSuggestions(streamed.slice(0, cut), config.maxSuggestionChars, config.maxSuggestions);
+				const partial = cleanSuggestions(streamed.slice(0, cut), config.maxSuggestions);
 				if (partial.length > shownCount) {
 					shownCount = partial.length;
 					setSuggestion(session.id, { turn, texts: partial },
@@ -871,12 +870,12 @@ async function generate(ctx, seedConfig, session, turn) {
 		if (blocks === undefined && attemptError !== undefined) throw attemptError;
 		// 多行解析：必须按换行保留边界，不能用空格拼接
 		const raw = blocks.filter((b) => b && b.type === 'text').map((b) => b.text).join('\n');
-		const texts = cleanSuggestions(raw, config.maxSuggestionChars, config.maxSuggestions);
+		const texts = cleanSuggestions(raw, config.maxSuggestions);
 		// 历史召回（可选）：从本地记录里找「类似情形下用户当时真说的话」，占最后一条位。
 		// 不调模型、不花 token；没有够像的历史就不加。模型已经给满条数时替换掉最后一条
 		// ——最后一条的采用率实测最低（1.5%），换成一个有字面依据的候选更划算。
 		if (config.historyRecall) {
-			const recalled = recallCandidate(texts, fp, config.maxSuggestionChars);
+			const recalled = recallCandidate(texts, fp);
 			if (recalled !== undefined) {
 				if (texts.length < config.maxSuggestions) texts.push(recalled);
 				else texts[texts.length - 1] = recalled;

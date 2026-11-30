@@ -230,14 +230,15 @@ test('丢掉确认词、表格、标题和助手腔的行', async () => {
 	assert.deepEqual(suggestion.texts, ['真正的一句']);
 });
 
-test('超长建议按 maxSuggestionChars 截断', async () => {
-	const h = await freshHarness({ reply: '这是一句相当长的建议内容需要被截断处理' });
+test('超过参考字数的建议保留整句', async () => {
+	const reply = '把客户端和服务端的回归测试都跑一遍再提交';
+	const h = await freshHarness({ reply });
 	await h.writeConfig({ maxSuggestionChars: 10 });
 	const session = nextSession(ROUTE_A);
 	playTurn(h, session);
 
 	const suggestion = await waitForSuggestion(h, session.id);
-	assert.equal(suggestion.texts[0].length, 10);
+	assert.deepEqual(suggestion.texts, [reply]);
 });
 
 // ---------- C. 不该生成的场景 ----------
@@ -685,7 +686,7 @@ test('条数会写进提示词，模型才知道要给几条', async () => {
 	assert.match(h.streamCalls[0].system, /最多输出 4 行/, '提示词里应当带上配置的条数');
 });
 
-test('字符上限写进提示词：短祈使句是硬要求，不是等截断', async () => {
+test('参考字数写进提示词，允许为表达完整适当加长', async () => {
 	const h = await freshHarness();
 	await h.writeConfig({ maxSuggestions: 3, maxSuggestionChars: 24 });
 	const session = nextSession(ROUTE_A);
@@ -693,8 +694,8 @@ test('字符上限写进提示词：短祈使句是硬要求，不是等截断',
 	await waitForSuggestion(h, session.id);
 
 	const sys = h.streamCalls[0].system;
-	assert.match(sys, /不超过 24 个字/, '要让模型按字数写，而不是写完被截断');
-	assert.match(sys, /短祈使句/);
+	assert.match(sys, /尽量在 24 个字以内/);
+	assert.match(sys, /需要时可以写长一点/);
 });
 
 test('只留 1 条时，「至少一条写没好」不再抢掉唯一坑位', async () => {
@@ -1110,23 +1111,24 @@ test('老记录（没有 adopted 字段）不进采用率分母', async () => {
 
 // ---------- 2026-11-15：流式出卡 ----------
 
-test('流式：第 1 行写完就能读到，不等整段生成结束', async () => {
+test('流式：第 1 行写完就能读到整句，不等整段生成结束', async () => {
+	const first = '先跑完所有回归测试再看失败日志';
 	let release;
 	const gate = new Promise((r) => { release = r; });
 	const h = await freshHarness({
 		reply: () => (async function* () {
-			yield { type: 'text-delta', index: 0, text: '先跑测' };
-			yield { type: 'text-delta', index: 0, text: '试\n再' };
+			yield { type: 'text-delta', index: 0, text: first.slice(0, 5) };
+			yield { type: 'text-delta', index: 0, text: `${first.slice(5)}\n再` };
 			await gate; // 卡在第 2 行中间
 			yield { type: 'text-delta', index: 0, text: '提交\n' };
 			yield { type: 'finish', reason: { kind: 'stop' } };
 		})(),
 	});
-	await h.writeConfig({ maxSuggestions: 3 });
+	await h.writeConfig({ maxSuggestions: 3, maxSuggestionChars: 10 });
 	const session = nextSession(ROUTE_A);
 	playTurn(h, session);
 	const early = await waitForSuggestion(h, session.id);
-	assert.deepEqual(early.texts, ['先跑测试'], '半行「再」不该出');
+	assert.deepEqual(early.texts, [first], '半行「再」不该出');
 	release();
 	const startedAt = Date.now();
 	let final;
@@ -1135,7 +1137,7 @@ test('流式：第 1 行写完就能读到，不等整段生成结束', async ()
 		if (final && final.texts.length === 2) break;
 		await new Promise((r) => setTimeout(r, 10));
 	}
-	assert.deepEqual(final.texts, ['先跑测试', '再提交']);
+	assert.deepEqual(final.texts, [first, '再提交']);
 });
 
 test('流式：代码围栏没闭合时不出半截内容', async () => {
@@ -1295,18 +1297,19 @@ test('历史召回默认关闭：不加额外候选', async () => {
 test('历史召回开启：情形相像时用历史里那句替换最后一条', async () => {
 	resetFeedback();
 	const h = await freshHarness({ reply: '甲\n乙\n丙' });
-	await h.writeConfig({ historyRecall: true });
+	await h.writeConfig({ historyRecall: true, maxSuggestionChars: 10 });
+	const actual = '先把清单里那条跑一遍再汇报结果';
 	// 预置一条带指纹的历史记录：上一句用户消息与本回合相同
 	writeFileSync(join(DATA_DIR, 'feedback.jsonl'), `${JSON.stringify({
 		at: new Date().toISOString(), turn: 1, match: 'miss', index: -1,
-		actualLen: 20, actualHead: '先把清单里那条跑一遍', texts: ['旧的'],
+		actualLen: actual.length, actualHead: actual, texts: ['旧的'],
 		adopted: [], sent: [], fingerprint: { userHead: '改一下这个界面', step: null },
 	})}\n`, 'utf8');
 	const session = nextSession(ROUTE_A);
 	playTurn(h, session, { user: '改一下这个界面' });
 	const s = await waitForFinal(h, session.id);
 	assert.equal(s.texts.length, 3, '条数上限不变');
-	assert.equal(s.texts[2], '先把清单里那条跑一遍', '最后一条换成历史里那句');
+	assert.equal(s.texts[2], actual, '最后一条换成历史里那句');
 });
 
 test('历史召回：没有够像的历史就不加', async () => {
@@ -1322,4 +1325,19 @@ test('历史召回：没有够像的历史就不加', async () => {
 	playTurn(h, session, { user: '改一下这个界面' });
 	const s = await waitForFinal(h, session.id);
 	assert.deepEqual(s.texts, ['甲', '乙', '丙']);
+});
+
+test('历史召回跳过只保存开头的消息', async () => {
+	resetFeedback();
+	const h = await freshHarness({ reply: '甲\n乙\n丙' });
+	await h.writeConfig({ historyRecall: true });
+	const actualHead = '这是只保存了开头的历史消息';
+	writeFileSync(join(DATA_DIR, 'feedback.jsonl'), `${JSON.stringify({
+		actualLen: actualHead.length + 5, actualHead,
+		fingerprint: { userHead: '改一下这个界面', step: null },
+	})}\n`, 'utf8');
+	const session = nextSession(ROUTE_A);
+	playTurn(h, session, { user: '改一下这个界面' });
+	const suggestion = await waitForFinal(h, session.id);
+	assert.deepEqual(suggestion.texts, ['甲', '乙', '丙']);
 });

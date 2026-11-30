@@ -44,9 +44,9 @@ window.__ModuleLoader__.load({
 			+ "max-width:calc(var(--dsh-composer-card-max-width, 100%) - 2 * var(--dsh-composer-dock-inset, 8px));margin-left:auto;margin-right:auto;"
 			+ "box-sizing:border-box;background:var(--dsw-specific-tip, var(--dsw-alias-bg-base, rgba(255,255,255,.8)));"
 			+ "border:0.5px solid var(--dsw-alias-border-l1, rgba(217,119,87,.4));border-radius:12px 12px 0 0;"
-			+ "padding:8px 10px;font-size:13px;max-height:240px;overflow:hidden;color:inherit;"
+			+ "padding:8px 10px;font-size:13px;max-height:240px;overflow:auto;color:inherit;"
 			+ "transition:max-height .35s ease, opacity .35s ease, padding .35s ease, border-width .35s ease;}"
-			+ ".dsh-suggest-card[data-folded]{border-width:0;max-height:0;opacity:0;padding:0 10px;pointer-events:none;}"
+			+ ".dsh-suggest-card[data-folded]{border-width:0;max-height:0;opacity:0;padding:0 10px;overflow:hidden;pointer-events:none;}"
 			+ ".dsh-suggest-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;}"
 			+ ".dsh-suggest-icon{flex:none;display:inline-flex;color:var(--dsw-alias-accent, #c96442);}"
 			+ ".dsh-suggest-label{flex:none;font-weight:600;font-size:12px;color:var(--dsw-alias-accent, #c96442);}"
@@ -693,7 +693,7 @@ window.__ModuleLoader__.load({
 				}),
 				el(NumberField, { label: "总超时(ms)", field: "timeoutMs", cfg, update, min: 1000 }),
 				el(NumberField, { label: "输出 token 上限", field: "maxOutputTokens", cfg, update, min: 16 }),
-				el(NumberField, { label: "建议最大字符数", field: "maxSuggestionChars", cfg, update, min: 10 }),
+				el(NumberField, { label: "建议参考字数", hint: "模型会尽量精简，超出时也会保留整句", field: "maxSuggestionChars", cfg, update, min: 10 }),
 				el(NumberField, { label: "最多几条建议", hint: "上限不是配额：凑不出这么多不同方向时会少给。调大可能让后面的条目变成换说法凑数", field: "maxSuggestions", cfg, update, min: 1 }),
 				el("div", { className: "dsh-sb-row" },
 					el("label", null, "命中率"),
