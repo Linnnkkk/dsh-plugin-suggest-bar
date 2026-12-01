@@ -32,7 +32,7 @@ const STATS_ROUTE_PATH = '/api/suggest-bar/stats';
 const EVENT_ROUTE_PATH = '/api/suggest-bar/event';
 const PURPOSE = 'suggest-bar';
 /** 提示词版本：写进命中率记录，改提示词时手动改这里，统计才能按版本对比。 */
-const PROMPT_VERSION = 'v2.4-2026-11-30';
+const PROMPT_VERSION = 'v2.5-2026-12-01';
 // 数据目录默认就是插件目录本身。测试用 SUGGEST_BAR_DATA_DIR 指向临时目录，
 // 否则会读到真实的 config.json / suggestions.json，甚至把它们写坏。
 const DATA_DIR = process.env.SUGGEST_BAR_DATA_DIR ?? fileURLToPath(new URL('.', import.meta.url));
@@ -537,7 +537,7 @@ function systemPrompt(count, maxChars, hasContext = false) {
 			'无序号、引号、Markdown、解释。',
 		);
 	}
-	lines.push('都没把握就只输出 NONE。');
+	lines.push('有几条把握就写几行，空位直接省略。实在一条都没有时，整次回复只写一次 NONE。候选里不要混入这个标记。');
 	return lines.join('\n');
 }
 
@@ -676,7 +676,7 @@ function cleanSuggestions(raw, maxCount) {
 		t = t.replace(/^[-*+•]\s+/, '').replace(/^\d+[.、)]\s*/, '');
 		t = t.replace(/^[「『"'（(\[]+/, '').replace(/[」』"'）)\]]+$/, '').trim();
 		if (t === '') continue;
-		if (/^NONE$/i.test(t)) continue; // 单独一行 NONE = 没把握，不出建议
+		if (/(?:^|\s)NONE(?=\s|$)/i.test(t)) continue; // 空建议标记独占一词，混入标记的行也无效
 		// 模型不听话时的兜底：纯确认词、以及复述助手让用户做的动作（"好，我重启一下"）
 		if (/^(好的?|行|嗯+|哦+|收到|明白|了解|ok)[\s，,。！!、~]*$/i.test(t)) continue;
 		// 只拦带第一人称的复述（"好，我重启一下"）；"行，那改吧"这种是批准，有信息，保留

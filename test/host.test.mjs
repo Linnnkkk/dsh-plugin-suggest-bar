@@ -210,6 +210,16 @@ test('模型没把握（NONE）时不出卡', async () => {
 	assert.equal(await h.readSuggestion(session.id), null);
 });
 
+test('混入空建议标记的整行丢弃，正常候选保留', async () => {
+	const valid = '把配置值改成 `NONE` 后再跑一次测试';
+	const h = await freshHarness({ reply: `已更新，推送吗？ NONE NONE\nNONE NONE\n${valid}\n` });
+	const session = nextSession(ROUTE_A);
+	playTurn(h, session);
+
+	const suggestion = await waitForFinal(h, session.id);
+	assert.deepEqual(suggestion.texts, [valid]);
+});
+
 // ---------- B. 解析契约 ----------
 
 test('去掉序号、项目符号和包裹引号', async () => {
